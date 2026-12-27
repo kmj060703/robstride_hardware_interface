@@ -423,7 +423,12 @@ CallbackReturn RobstrideHardware::on_activate(
       RCLCPP_ERROR_STREAM(logger_, "Failed to open CAN interface '" << kv.first << "'");
       return CallbackReturn::ERROR;
     }
-    kv.second->Start();
+    try {
+      kv.second->Start();
+    } catch (const std::exception & e) {
+      RCLCPP_ERROR_STREAM(logger_, "Failed to start CAN interface '" << kv.first << "': " << e.what());
+      return CallbackReturn::ERROR;
+    }
   }
 
   // Arm each motor's own CAN watchdog, a second line of defence beside the
@@ -890,30 +895,37 @@ return_type RobstrideHardware::write(
     const double target_effort = jh.direction * (frozen_ ? 0.0 : hw_cmd_effort_[i]);
 
     can_frame frame{};
-    switch (jh.control_mode) {
-      case robstride_sdk::RunMode::RUN_MODE_VELOCITY:
-        frame = jh.motor->EncodeParamWriteFloat(
-          robstride_sdk::ParamIndex::SPD_REF, static_cast<float>(target_velocity));
-        break;
-      case robstride_sdk::RunMode::RUN_MODE_POSITION_PP:
-      case robstride_sdk::RunMode::RUN_MODE_POSITION_CSP:
-        frame = jh.motor->EncodeParamWriteFloat(
-          robstride_sdk::ParamIndex::LOC_REF, static_cast<float>(target_position));
-        break;
-      case robstride_sdk::RunMode::RUN_MODE_CURRENT:
-        frame = jh.motor->EncodeParamWriteFloat(
-          robstride_sdk::ParamIndex::IQ_REF, static_cast<float>(target_effort));
-        break;
-      case robstride_sdk::RunMode::RUN_MODE_MOTION:
-      case robstride_sdk::RunMode::RUN_MODE_SET_ZERO:
-      default:
-        frame = jh.motor->EncodeMotionCommand(
-          static_cast<float>(target_position),
-          static_cast<float>(target_velocity),
-          static_cast<float>(hw_cmd_kp_[i]),
-          static_cast<float>(hw_cmd_kd_[i]),
-          static_cast<float>(target_effort));
-        break;
+    try {
+      switch (jh.control_mode) {
+        case robstride_sdk::RunMode::RUN_MODE_VELOCITY:
+          frame = jh.motor->EncodeParamWriteFloat(
+            robstride_sdk::ParamIndex::SPD_REF, static_cast<float>(target_velocity));
+          break;
+        case robstride_sdk::RunMode::RUN_MODE_POSITION_PP:
+        case robstride_sdk::RunMode::RUN_MODE_POSITION_CSP:
+          frame = jh.motor->EncodeParamWriteFloat(
+            robstride_sdk::ParamIndex::LOC_REF, static_cast<float>(target_position));
+          break;
+        case robstride_sdk::RunMode::RUN_MODE_CURRENT:
+          frame = jh.motor->EncodeParamWriteFloat(
+            robstride_sdk::ParamIndex::IQ_REF, static_cast<float>(target_effort));
+          break;
+        case robstride_sdk::RunMode::RUN_MODE_MOTION:
+        case robstride_sdk::RunMode::RUN_MODE_SET_ZERO:
+        default:
+          frame = jh.motor->EncodeMotionCommand(
+            static_cast<float>(target_position),
+            static_cast<float>(target_velocity),
+            static_cast<float>(hw_cmd_kp_[i]),
+            static_cast<float>(hw_cmd_kd_[i]),
+            static_cast<float>(target_effort));
+          break;
+      }
+    } catch (const std::invalid_argument & e) {
+      RCLCPP_ERROR_STREAM_THROTTLE(
+        logger_, *this->rclcpp::Node::get_clock(), 1000,
+        "Invalid command for '" << jh.joint_name << "': " << e.what() << "; disabling");
+      frame = jh.motor->EncodeDisable(false);
     }
     frames_by_bus[jh.can_interface].push_back(frame);
   }
